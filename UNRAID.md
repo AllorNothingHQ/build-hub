@@ -46,7 +46,7 @@ It is around 4.2 GB, so give the pull a few minutes on a normal connection.
 Clone the repo onto a share and build on the Unraid box:
 
 ```bash
-git clone https://github.com/aon082910/build-hub.git /mnt/user/isos/build-hub
+git clone https://github.com/AllorNothingHQ/build-hub.git /mnt/user/isos/build-hub
 ```
 
 ```bash
