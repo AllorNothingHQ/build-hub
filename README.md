@@ -8,7 +8,7 @@ Why it's handy:
 - **Honest pricing.** The cheapest option is the cheapest after minimums and shipping.
 - **Draft a BOM with AI**, or upload your own catalog.
 
-Image: [allornothing/build-hub](https://hub.docker.com/r/allornothing/build-hub) · Source: [aon082910/build-hub](https://github.com/aon082910/build-hub)
+Image: [allornothing/build-hub](https://hub.docker.com/r/allornothing/build-hub) · Source: [AllorNothingHQ/build-hub](https://github.com/AllorNothingHQ/build-hub)
 
 ## Install
 
@@ -64,4 +64,4 @@ Taobao, Tmall and 1688 need a logged-in session, and many sites will block fast 
 
 ## Help
 
-[Open an issue](https://github.com/aon082910/build-hub/issues). Build-Hub grew out of Shopping Hub's engine. See `LICENSE` for the license.
+[Open an issue](https://github.com/AllorNothingHQ/build-hub/issues). Build-Hub grew out of Shopping Hub's engine. See `LICENSE` for the license.

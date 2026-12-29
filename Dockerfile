@@ -10,7 +10,7 @@ FROM mcr.microsoft.com/playwright/python:v1.62.0-noble
 
 LABEL org.opencontainers.image.title="BuildHub" \
       org.opencontainers.image.description="Offline parts search and AI-assisted BOM generation for electronics and 3D-printing builds" \
-      org.opencontainers.image.source="https://github.com/aon082910/build-hub"
+      org.opencontainers.image.source="https://github.com/AllorNothingHQ/build-hub"
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
