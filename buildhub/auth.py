@@ -25,14 +25,16 @@ import datetime as dt
 import functools
 import os
 import sys
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from .aon_signin import (
+    Attempt,
     SESSION_MAX_AGE,
     Limiter,
     Proxies,
@@ -184,32 +186,46 @@ def second_step_on(user_id: int) -> bool:
     return name == security().account and security().is_on()
 
 
+@contextmanager
+def given_back_on_error(attempt: Attempt) -> Iterator[None]:
+    """For the check of a password or code. An exception in it is no answer about them, so the counted try is taken
+    back (S-RATE-5)."""
+    try:
+        yield
+    except Exception:
+        attempt.give_back()
+        raise
+
+
 def confirm_owner(user_id: int, client: str, password: str, code: str,
                   backup_ok: bool = True) -> Optional[str]:
     """Password plus a current code (or a backup code when backup_ok) for a change to the second
     step or the SSO link. Returns an error message, or None when both are right. Wrong tries
-    count in the limiter (S-2FA-3, S-2FA-4)."""
+    count in the limiter (S-2FA-3, S-2FA-4); a right answer neither counts nor clears it."""
     from .aon_signin import limit_key
 
     with session_scope() as s:
         u = s.get(User, user_id)
         name, stored = (u.username, u.pass_hash or "") if u is not None else ("", "")
     key = limit_key(client, name)
-    if LIMITER.blocked(key):
+    attempt = LIMITER.attempt(key)
+    if attempt is None:
         return "Too many failed tries. Wait 15 minutes and try again."
-    if name != security().account or not stored or not verify(password, stored)[0]:
-        LIMITER.fail(key)
+    with given_back_on_error(attempt):
+        right = name == security().account and bool(stored) and verify(password, stored)[0]
+        second_step = right and security().is_on()
+        kind = security().check(code, backup_ok=backup_ok) if second_step else ""
+    if not right:
         log_event(f"security change refused user={name!r} client={client} reason=wrong-password")
         return "The password is wrong."
-    if security().is_on():
-        kind = security().check(code, backup_ok=backup_ok)
+    if second_step:
         if not kind:
-            LIMITER.fail(key)
             log_event(f"security change refused user={name!r} client={client} reason=wrong-code")
             return ("That code is not right." if backup_ok
                     else "That authenticator code is not right (a backup code does not work here).")
         if kind == "backup code":
             log_event(f"backup code used user={name!r} client={client}")
+    attempt.give_back()
     return None
 
 

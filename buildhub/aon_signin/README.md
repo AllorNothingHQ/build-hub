@@ -2,7 +2,7 @@
 
 Python reference module for the AoN Sign-In Spec.
 
-- Source: private repo `AllorNothingHQ/aon-signin`, tag `v2.1.0` (merge commit `b038548`), folder `python/aon_signin/`.
+- Source: private repo `AllorNothingHQ/aon-signin`, tag `v2.2.0` (merge commit `5ecbb8d`), folder `python/aon_signin/`.
 - `testdata/cases.json` is `conformance/cases.json` from the same tag. Keep the module and the cases together: update both from one tag, never one alone.
 - The `.py` files are byte-identical to the tag. Do not edit them here. Fix bugs upstream, tag a new version, then copy the folder again.
 - Runtime dependencies: `argon2-cffi` and `bcrypt` (both in `requirements.txt`). The optional parts `one_account.py`, `seal.py` and `sso.py` (not imported by the package; the app imports them by name) also need `cryptography` and, for the QR code, `segno` (both in `requirements.txt`).

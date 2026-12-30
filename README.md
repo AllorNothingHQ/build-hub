@@ -34,7 +34,7 @@ Every page and the JSON API need a sign-in; only `/healthz` is open. No password
 
 Forgot the password? Run `docker exec BuildHub buildhub reset-password` (Docker: `docker exec build-hub buildhub reset-password`). Within a minute the log shows a new setup code; repeat steps 2 and 3. Restarting the container also prints one.
 
-Sign-in follows the AoN Sign-In Spec 2.1.0 (argon2id passwords, HttpOnly session cookie, 10 tries per 15 minutes).
+Sign-in follows the AoN Sign-In Spec 2.2.0 (argon2id passwords, HttpOnly session cookie, 10 tries per 15 minutes).
 
 **API tokens for scripts.** On **Account > API tokens** an admin makes tokens for scripts (AoN Sign-In S-TOK-1): a *read* token (GET only) or a *full* token (also changes the catalog, like the old `BUILDHUB_ADMIN_TOKEN`). A token starts with `bh_`, is shown once, is stored only as a hash, shows its last use and is revoked on the same page. Send `Authorization: Bearer bh_...`. Neither kind opens the account pages. The old `BUILDHUB_ADMIN_TOKEN` variable keeps working until **2027-04-01** (the log and the token page say so, and its "Make a new token" button makes a full token and keeps the old one working); from that date it is refused even if still set.
 
