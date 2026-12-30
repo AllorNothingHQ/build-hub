@@ -1,7 +1,7 @@
 """Sign-in pages: /login, /login/code, /setup (first login), /logout, /account and
 /account/security, plus the single sign-on routes /auth/oidc/*.
 
-AoN Sign-In Spec 2.0.1. Every POST here passes the spec's cross-site check
+AoN Sign-In Spec 2.2.0. Every POST here passes the spec's cross-site check
 (``check_write``) and the per-client, per-username rate limit (S-RATE-1).
 
 * Optional second step (S-2FA-5): when it is on, a right password makes no session; it
@@ -125,21 +125,24 @@ def login(request: Request, username: str = Form(""), password: str = Form(""),
     addr, _ = client(request)
     key = limit_key(addr, username)
     ctx = {"next": safe_next(next), "username": username}
-    if auth.LIMITER.blocked(key):
+    attempt = auth.LIMITER.attempt(key)  # counted before the slow check (S-RATE-5)
+    if attempt is None:
         auth.log_event(f"sign-in refused user={username!r} client={addr} reason=rate-limited")
         return _page(request, "login.html", 429,
                      error="Too many failed tries. Wait 15 minutes and try again.", **ctx)
-    user_id = auth.authenticate(username, password[:MAX_FIELD])
+    with auth.given_back_on_error(attempt):
+        user_id = auth.authenticate(username, password[:MAX_FIELD])
+        second_step = user_id is not None and auth.second_step_on(user_id)
     if user_id is None:
-        auth.LIMITER.fail(key)
         auth.log_event(f"sign-in failed user={username!r} client={addr} reason=bad-credentials")
         # Same answer for an unknown user and a wrong password (S-RATE-3).
         return _page(request, "login.html", 401, error="Wrong username or password.", **ctx)
-    if auth.second_step_on(user_id):
-        # S-2FA-5: no session and no limiter success until the code is right (begin_step counts it).
+    if second_step:
+        # S-2FA-5: no session, and the try stays counted, until the code is right.
         auth.end_session(request.cookies.get(COOKIE, ""))
-        begun = auth.two().begin_step(addr)
+        begun = auth.two().begin_step(addr, counted=True)
         if begun.result == BUSY:  # too many second steps are waiting: no session, no token
+            attempt.give_back()
             return _page(request, "login.html", 503, error=begun.message, **ctx)
         return _step_redirect(request, begun.token, next)
     auth.LIMITER.success(key)
@@ -264,12 +267,14 @@ def setup(request: Request, code: str = Form(""), password: str = Form(""),
         auth.log_event(f"setup refused user={name!r} client={addr} reason=not-local")
         return _page(request, "setup.html", 403, **ctx)
     key = limit_key(addr, name)
-    if auth.LIMITER.blocked(key):
+    attempt = auth.LIMITER.attempt(key)
+    if attempt is None:
         auth.log_event(f"setup refused user={name!r} client={addr} reason=rate-limited")
         return _page(request, "setup.html", 429,
                      error="Too many failed tries. Wait 15 minutes and try again.", **ctx)
     try:
-        claimed = auth.claim(code[:MAX_FIELD], password[:MAX_FIELD], repeat[:MAX_FIELD])
+        with auth.given_back_on_error(attempt):
+            claimed = auth.claim(code[:MAX_FIELD], password[:MAX_FIELD], repeat[:MAX_FIELD])
     except auth.ClaimError as e:
         # Right code, refused password: the code stays valid, the try is not counted.
         return _page(request, "setup.html", 400, error=str(e), **ctx)
@@ -277,7 +282,6 @@ def setup(request: Request, code: str = Form(""), password: str = Form(""),
         return _page(request, "setup.html", 409,
                      error="Another first login is running. Try again in a moment.", **ctx)
     if claimed is None:
-        auth.LIMITER.fail(key)
         auth.log_event(f"setup failed user={name!r} client={addr} reason=wrong-code")
         return _page(request, "setup.html", 401,
                      error="Wrong setup code. Copy it from the container log.", **ctx)
@@ -321,14 +325,16 @@ def account(request: Request, current: str = Form(""), password: str = Form(""),
         return RedirectResponse("/login?next=/account", status_code=303)
     addr, _ = client(request)
     key = limit_key(addr, user.username)
-    if auth.LIMITER.blocked(key):
+    attempt = auth.LIMITER.attempt(key)
+    if attempt is None:
         return _page(request, "account.html", 429, user=user, done=False,
                      error="Too many failed tries. Wait 15 minutes and try again.")
-    err = auth.change_password(user.user_id, current[:MAX_FIELD], password[:MAX_FIELD],
-                               repeat[:MAX_FIELD], request.cookies.get(COOKIE, ""))
+    with auth.given_back_on_error(attempt):
+        err = auth.change_password(user.user_id, current[:MAX_FIELD], password[:MAX_FIELD],
+                                   repeat[:MAX_FIELD], request.cookies.get(COOKIE, ""))
     if err:
-        if err == "The current password is wrong.":
-            auth.LIMITER.fail(key)
+        if err != "The current password is wrong.":  # a refused new password is not a wrong try
+            attempt.give_back()
         auth.log_event(f"password change failed user={user.username!r} client={addr}")
         return _page(request, "account.html", 400, user=user, done=False, error=err)
     auth.LIMITER.success(key)
