@@ -661,8 +661,12 @@ def refresh_prices(
                     for offer_id, url, pid in rows:
                         stats.seen += 1
                         try:
+                            existing = session.get(Offer, offer_id)
+                            # MOQ goes in beforehand: afterwards a real 1 cannot be
+                            # told from the default.
                             raw = RawOffer(
-                                site_key=site_key, site_product_id=pid, url=url, title=""
+                                site_key=site_key, site_product_id=pid, url=url, title="",
+                                moq=existing.moq, moq_unit=existing.moq_unit,
                             )
                             raw = adapter.fetch_detail(raw)
                             if not _has_price(raw):
@@ -671,9 +675,7 @@ def refresh_prices(
                                 # the listing as just seen.
                                 stats.skipped += 1
                             else:
-                                if not raw.title:
-                                    existing = session.get(Offer, offer_id)
-                                    raw.title = existing.title_raw if existing else ""
+                                _keep_stored(raw, existing)
                                 ingest_offer(ctx, raw, fetch_images=False)
                                 stats.updated += 1
                         except Exception as e:
@@ -725,6 +727,35 @@ def deactivate_stale(days: int = 30) -> int:
 def _has_price(raw: RawOffer) -> bool:
     prices = [raw.price_min, *(t.price for t in raw.tiers), *(v.price for v in raw.variants)]
     return any((p or 0) > 0 for p in prices)
+
+
+# RawOffer field -> Offer column, for everything a product page may leave out.
+_KEEP_WHEN_OMITTED = {
+    "title": "title_raw",
+    "shipping_note": "shipping_note_raw",
+    "fees_note": "fees_note_raw",
+    **{name: name for name in (
+        "lead_time_days", "shipping_from", "brand", "model", "mpn", "gtin",
+        "seller_name", "seller_url", "seller_years",
+        "rating", "review_count", "orders_count",
+    )},
+}
+
+
+def _keep_stored(raw: RawOffer, offer: Offer) -> None:
+    """Fill what the product page left out from the stored offer.
+
+    A refresh starts from an empty offer, while a crawl starts from the search card.
+    Without this, everything only the card shows would be erased. Done after the
+    fetch, because adapters keep a value that is already set: stored values put in
+    beforehand would never be updated.
+    """
+    for field, column in _KEEP_WHEN_OMITTED.items():
+        if getattr(raw, field) in (None, ""):
+            setattr(raw, field, getattr(offer, column))
+    raw.is_verified_supplier = raw.is_verified_supplier or offer.is_verified_supplier
+    if raw.shipping_cost is None:
+        raw.shipping_free = raw.shipping_free or offer.shipping_free
 
 
 def _needs_detail(session: Session, ctx: IngestContext, raw: RawOffer) -> bool:
