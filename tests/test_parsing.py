@@ -63,6 +63,19 @@ def test_prices() -> None:
     check("explicit symbol beats site default",
           parse_price("US $5.00", "MAD"), (5.0, None, "USD"))
 
+    # Regression: a price of 1000 or more without a thousands comma was split into
+    # two numbers ("$1234.56" -> 123 and 4.56) and the smaller piece won.
+    check("4 digits, no comma", parse_price("$1234.56"), (1234.56, None, "USD"))
+    check("4 digits, no decimals", parse_price("US $1299"), (1299.0, None, "USD"))
+    check("5 digits yen sign", parse_price("¥12800"), (12800.0, None, "CNY"))
+    check("4 digits, decimal comma", parse_price("1234,56 €"), (1234.56, None, "EUR"))
+    check("4 digit range", parse_price("$1234.56 - $2345.67"), (1234.56, 2345.67, "USD"))
+    check("millions", parse_price("₩1,234,567"), (1234567.0, None, "KRW"))
+    check("european thousands", parse_price("1.234,56 €"), (1234.56, None, "EUR"))
+    # The same split happened after three decimals, which cheap parts do have.
+    check("4 decimals", parse_price("$0.0123"), (0.0123, None, "USD"))
+    check("5 decimals", parse_price("$0.00123"), (0.00123, None, "USD"))
+
 
 def test_moq() -> None:
     print("\nMOQ")
@@ -85,6 +98,11 @@ def test_tiers() -> None:
         check("tier 2", (tiers[1]["min_qty"], tiers[1]["max_qty"], tiers[1]["price"]),
               (100, 999, 2.1))
         check("tier 3 price", tiers[2]["price"], 1.9)
+
+    # Regression: 4-digit tier prices without a comma were cut to three digits.
+    tiers = parse_tiers("1 - 9 Pieces $1299.50  >=10 Pieces $1150")
+    check("4 digit tier prices", [(t["min_qty"], t["price"]) for t in tiers],
+          [(1, 1299.5), (10, 1150.0)])
 
 
 def test_gtin() -> None:
