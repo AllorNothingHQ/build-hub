@@ -654,11 +654,17 @@ def refresh_prices(
                                 site_key=site_key, site_product_id=pid, url=url, title=""
                             )
                             raw = adapter.fetch_detail(raw)
-                            if not raw.title:
-                                existing = session.get(Offer, offer_id)
-                                raw.title = existing.title_raw if existing else ""
-                            ingest_offer(ctx, raw, fetch_images=False)
-                            stats.updated += 1
+                            if not _has_price(raw):
+                                # Blocked page, dead page or changed layout. Storing
+                                # this would erase the saved price and MOQ and mark
+                                # the listing as just seen.
+                                stats.skipped += 1
+                            else:
+                                if not raw.title:
+                                    existing = session.get(Offer, offer_id)
+                                    raw.title = existing.title_raw if existing else ""
+                                ingest_offer(ctx, raw, fetch_images=False)
+                                stats.updated += 1
                         except Exception as e:
                             stats.errors += 1
                             log.debug("[%s] refresh failed for %s: %s", site_key, pid, e)
@@ -696,6 +702,11 @@ def deactivate_stale(days: int = 30) -> int:
 
 
 # ------------------------------------------------------------------- internals
+
+
+def _has_price(raw: RawOffer) -> bool:
+    prices = [raw.price_min, *(t.price for t in raw.tiers), *(v.price for v in raw.variants)]
+    return any((p or 0) > 0 for p in prices)
 
 
 def _needs_detail(session: Session, ctx: IngestContext, raw: RawOffer) -> bool:

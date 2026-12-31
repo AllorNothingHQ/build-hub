@@ -1,0 +1,155 @@
+"""Price refresh and stale retirement against a temporary database.
+
+Offers are stored through the real ingest path, then aged. Only the network is
+stubbed: eBay product pages come from the PAGES table below. All data is invented.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+_TMP = Path(tempfile.mkdtemp(prefix="buildhub_refresh_"))
+os.environ["BUILDHUB_DB_URL"] = f"sqlite:///{(_TMP / 't.db').as_posix()}"
+os.environ["BUILDHUB_MEDIA_DIR"] = str(_TMP / "media")
+os.environ["TRANSLATE_PROVIDER"] = "none"
+
+from sqlalchemy import delete, func, select  # noqa: E402
+
+from buildhub.db.models import CanonicalProduct, Offer, PriceHistory, Site  # noqa: E402
+from buildhub.db.session import init_db, session_scope  # noqa: E402
+from buildhub.pipeline.ingest import (  # noqa: E402
+    IngestContext,
+    deactivate_stale,
+    ingest_offer,
+    refresh_prices,
+)
+from buildhub.scrapers.base import RawOffer  # noqa: E402
+from buildhub.scrapers.ebay import EbayAdapter  # noqa: E402
+
+FAILS: list[str] = []
+PAGES: dict[str, str] = {}
+
+
+def _fake_page(self, url, **kw):
+    if url not in PAGES:
+        raise RuntimeError("page not reachable (stub)")
+    return PAGES[url]
+
+
+EbayAdapter.fetch_html = _fake_page
+
+
+def check(label, got, want):
+    ok = got == want
+    print(f"  {'ok  ' if ok else 'FAIL'}  {label}" + ("" if ok else f"  (got {got!r}, want {want!r})"))
+    if not ok:
+        FAILS.append(label)
+
+
+def url_of(site: str, pid: str) -> str:
+    return f"https://example.com/{site}/{pid}"
+
+
+def priced_page(price: str) -> str:
+    return (
+        '<html><script type="application/ld+json">{"@type": "Product", "name": "x", '
+        '"offers": {"price": "' + price + '", "priceCurrency": "USD"}}</script></html>'
+    )
+
+
+def store(site: str, pid: str, *, price: float, moq: int = 1, days_old: float = 1) -> None:
+    """Ingest one offer, then make it look ``days_old`` days old."""
+    with session_scope() as session:
+        ctx = IngestContext(session)
+        try:
+            offer = ingest_offer(ctx, RawOffer(
+                site_key=site, site_product_id=pid, url=url_of(site, pid),
+                title=f"Invented part {site} {pid}", price_min=price, moq=moq,
+            ), fetch_images=False)
+        finally:
+            ctx.close()
+        offer.last_seen = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days_old)
+
+
+def state(site: str, pid: str) -> dict:
+    with session_scope() as session:
+        offer = session.scalar(
+            select(Offer).join(Site, Site.id == Offer.site_id)
+            .where(Site.key == site, Offer.site_product_id == pid)
+        )
+        product = session.get(CanonicalProduct, offer.canonical_id)
+        return {
+            "price": offer.price_min, "usd": offer.price_usd, "moq": offer.moq,
+            "last_seen": offer.last_seen, "active": offer.is_active,
+            "product_active": product.is_active,
+            "history": session.scalar(select(func.count(PriceHistory.id))
+                                      .where(PriceHistory.offer_id == offer.id)),
+        }
+
+
+def reset() -> None:
+    PAGES.clear()
+    with session_scope() as session:
+        session.execute(delete(PriceHistory))
+        session.execute(delete(Offer))
+
+
+def test_refresh_without_a_price_keeps_the_stored_offer():
+    print("\na refresh that finds no price changes nothing")
+    reset()
+    store("ebay", "unreachable", price=12.5, moq=5)
+    store("ebay", "nopriceonpage", price=8.0, moq=3)
+    store("lcsc", "nodetail", price=0.42, moq=100)
+    PAGES[url_of("ebay", "nopriceonpage")] = "<html><p>Please wait</p></html>"
+    keys = [("ebay", "unreachable"), ("ebay", "nopriceonpage"), ("lcsc", "nodetail")]
+    before = {k: state(*k) for k in keys}
+
+    stats = refresh_prices(older_than_hours=6)
+
+    for k in keys:
+        check(f"{k[0]} {k[1]} unchanged", state(*k), before[k])
+    check("none counted as updated", stats.updated, 0)
+
+
+def test_refresh_with_a_price_updates_the_offer():
+    print("\na refresh that finds a price stores it")
+    reset()
+    store("ebay", "good", price=12.5)
+    before = state("ebay", "good")
+    PAGES[url_of("ebay", "good")] = priced_page("1099.00")
+
+    stats = refresh_prices(older_than_hours=6)
+
+    after = state("ebay", "good")
+    check("new price stored", (after["price"], after["usd"]), (1099.0, 1099.0))
+    check("marked as seen", after["last_seen"] > before["last_seen"], True)
+    check("price history grew", after["history"], before["history"] + 1)
+    check("counted as updated", stats.updated, 1)
+
+
+def run() -> int:
+    init_db()
+    for name, fn in list(globals().items()):
+        if name.startswith("test_"):
+            fn()
+
+    print()
+    print("=" * 62)
+    if FAILS:
+        print(f"{len(FAILS)} FAILURES")
+        for f in FAILS:
+            print("  - " + f)
+        return 1
+    print("price refresh OK")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(run())
