@@ -39,7 +39,7 @@ from ..db.models import (
 )
 from ..db.search import index_product
 from ..db.session import session_scope
-from ..scrapers import RawOffer, SiteAdapter, get_adapter
+from ..scrapers import ADAPTERS, RawOffer, SiteAdapter, get_adapter
 from ..util.money import FxConverter
 from ..util.text import find_gtin, normalize_gtin, normalize_spec_key, truncate
 from .categories import Categorizer, recount_categories
@@ -620,8 +620,16 @@ def refresh_prices(
     """Re-fetch known offers to update prices without re-running discovery.
 
     Much cheaper than a full crawl and safe to run every few hours.
+
+    Only sites with a product page to read take part. The custom catalog has no
+    adapter, and the parts distributors have no ``fetch_detail``: their offers can
+    never be re-priced here, and as the oldest rows they would use up ``limit``.
     """
     cfg = load_crawl_config()
+    refreshable = [
+        key for key, cls in ADAPTERS.items()
+        if cls.fetch_detail is not SiteAdapter.fetch_detail
+    ]
     cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=older_than_hours)
     stats = IngestStats()
 
@@ -629,7 +637,10 @@ def refresh_prices(
         query = (
             select(Offer, Site.key)
             .join(Site, Site.id == Offer.site_id)
-            .where(Offer.is_active.is_(True), Offer.last_seen < cutoff)
+            .where(
+                Offer.is_active.is_(True), Offer.last_seen < cutoff,
+                Site.key.in_(refreshable),
+            )
             .order_by(Offer.last_seen)
             .limit(limit)
         )
@@ -650,15 +661,23 @@ def refresh_prices(
                     for offer_id, url, pid in rows:
                         stats.seen += 1
                         try:
+                            existing = session.get(Offer, offer_id)
+                            # MOQ goes in beforehand: afterwards a real 1 cannot be
+                            # told from the default.
                             raw = RawOffer(
-                                site_key=site_key, site_product_id=pid, url=url, title=""
+                                site_key=site_key, site_product_id=pid, url=url, title="",
+                                moq=existing.moq, moq_unit=existing.moq_unit,
                             )
                             raw = adapter.fetch_detail(raw)
-                            if not raw.title:
-                                existing = session.get(Offer, offer_id)
-                                raw.title = existing.title_raw if existing else ""
-                            ingest_offer(ctx, raw, fetch_images=False)
-                            stats.updated += 1
+                            if not _has_price(raw):
+                                # Blocked page, dead page or changed layout. Storing
+                                # this would erase the saved price and MOQ and mark
+                                # the listing as just seen.
+                                stats.skipped += 1
+                            else:
+                                _keep_stored(raw, existing)
+                                ingest_offer(ctx, raw, fetch_images=False)
+                                stats.updated += 1
                         except Exception as e:
                             stats.errors += 1
                             log.debug("[%s] refresh failed for %s: %s", site_key, pid, e)
@@ -673,16 +692,23 @@ def refresh_prices(
 
 
 def deactivate_stale(days: int = 30) -> int:
-    """Mark offers not seen in ``days`` as inactive and refresh their products."""
+    """Mark offers not seen in ``days`` as inactive and refresh their products.
+
+    The custom catalog is exempt: only a new upload ever re-sees those parts, so age
+    says nothing about whether they still exist.
+    """
     cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)
+    is_stale = (
+        Offer.is_active.is_(True),
+        Offer.last_seen < cutoff,
+        Offer.site_id.not_in(select(Site.id).where(Site.key == "custom")),
+    )
     with session_scope() as session:
-        stale = session.scalars(
-            select(Offer).where(Offer.is_active.is_(True), Offer.last_seen < cutoff)
-        ).all()
+        stale = session.scalars(select(Offer).where(*is_stale)).all()
         affected = {o.canonical_id for o in stale if o.canonical_id}
         session.execute(
             update(Offer)
-            .where(Offer.is_active.is_(True), Offer.last_seen < cutoff)
+            .where(*is_stale)
             .values(is_active=False)
         )
         session.flush()
@@ -696,6 +722,40 @@ def deactivate_stale(days: int = 30) -> int:
 
 
 # ------------------------------------------------------------------- internals
+
+
+def _has_price(raw: RawOffer) -> bool:
+    prices = [raw.price_min, *(t.price for t in raw.tiers), *(v.price for v in raw.variants)]
+    return any((p or 0) > 0 for p in prices)
+
+
+# RawOffer field -> Offer column, for everything a product page may leave out.
+_KEEP_WHEN_OMITTED = {
+    "title": "title_raw",
+    "shipping_note": "shipping_note_raw",
+    "fees_note": "fees_note_raw",
+    **{name: name for name in (
+        "lead_time_days", "shipping_from", "brand", "model", "mpn", "gtin",
+        "seller_name", "seller_url", "seller_years",
+        "rating", "review_count", "orders_count",
+    )},
+}
+
+
+def _keep_stored(raw: RawOffer, offer: Offer) -> None:
+    """Fill what the product page left out from the stored offer.
+
+    A refresh starts from an empty offer, while a crawl starts from the search card.
+    Without this, everything only the card shows would be erased. Done after the
+    fetch, because adapters keep a value that is already set: stored values put in
+    beforehand would never be updated.
+    """
+    for field, column in _KEEP_WHEN_OMITTED.items():
+        if getattr(raw, field) in (None, ""):
+            setattr(raw, field, getattr(offer, column))
+    raw.is_verified_supplier = raw.is_verified_supplier or offer.is_verified_supplier
+    if raw.shipping_cost is None:
+        raw.shipping_free = raw.shipping_free or offer.shipping_free
 
 
 def _needs_detail(session: Session, ctx: IngestContext, raw: RawOffer) -> bool:
