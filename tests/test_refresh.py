@@ -164,6 +164,20 @@ def test_sites_that_cannot_be_refreshed_do_not_stop_the_others():
     check("older lcsc offer does not use up the limit", state("ebay", "good")["price"], 13.5)
 
 
+def test_stale_retirement_spares_the_custom_catalog():
+    print("\nimported parts are not retired for age")
+    reset()
+    store("custom", "imported", price=3.0, days_old=45)
+    store("ebay", "gone", price=12.5, days_old=45)
+
+    retired = deactivate_stale(days=30)
+
+    custom, ebay = state("custom", "imported"), state("ebay", "gone")
+    check("custom part stays active", (custom["active"], custom["product_active"]), (True, True))
+    check("old ebay offer is retired", (ebay["active"], ebay["product_active"]), (False, False))
+    check("only the ebay offer is counted", retired, 1)
+
+
 def run() -> int:
     init_db()
     for name, fn in list(globals().items()):

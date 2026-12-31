@@ -690,16 +690,23 @@ def refresh_prices(
 
 
 def deactivate_stale(days: int = 30) -> int:
-    """Mark offers not seen in ``days`` as inactive and refresh their products."""
+    """Mark offers not seen in ``days`` as inactive and refresh their products.
+
+    The custom catalog is exempt: only a new upload ever re-sees those parts, so age
+    says nothing about whether they still exist.
+    """
     cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)
+    is_stale = (
+        Offer.is_active.is_(True),
+        Offer.last_seen < cutoff,
+        Offer.site_id.not_in(select(Site.id).where(Site.key == "custom")),
+    )
     with session_scope() as session:
-        stale = session.scalars(
-            select(Offer).where(Offer.is_active.is_(True), Offer.last_seen < cutoff)
-        ).all()
+        stale = session.scalars(select(Offer).where(*is_stale)).all()
         affected = {o.canonical_id for o in stale if o.canonical_id}
         session.execute(
             update(Offer)
-            .where(Offer.is_active.is_(True), Offer.last_seen < cutoff)
+            .where(*is_stale)
             .values(is_active=False)
         )
         session.flush()
