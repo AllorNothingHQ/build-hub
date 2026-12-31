@@ -134,6 +134,36 @@ def test_refresh_with_a_price_updates_the_offer():
     check("counted as updated", stats.updated, 1)
 
 
+def test_sites_that_cannot_be_refreshed_do_not_stop_the_others():
+    print("\nsites without a product page to read are left out of the refresh")
+    reset()
+    store("custom", "imported", price=3.0, moq=2, days_old=9)
+    store("ebay", "good", price=12.5)
+    PAGES[url_of("ebay", "good")] = priced_page("13.50")
+    before = state("custom", "imported")
+    try:
+        refresh_prices(older_than_hours=6)
+        crashed = None
+    except KeyError as e:
+        crashed = str(e)[:60]
+    check("custom catalog does not stop the job", crashed, None)
+    check("ebay still refreshed", state("ebay", "good")["price"], 13.5)
+    check("custom part unchanged", state("custom", "imported"), before)
+
+    # Asking for the custom site by name is a no-op, not a crash.
+    try:
+        check("custom only", refresh_prices(["custom"], older_than_hours=6).seen, 0)
+    except KeyError as e:
+        check("custom only", str(e)[:60], 0)
+
+    reset()
+    store("lcsc", "nodetail", price=0.42, days_old=9)
+    store("ebay", "good", price=12.5)
+    PAGES[url_of("ebay", "good")] = priced_page("13.50")
+    refresh_prices(older_than_hours=6, limit=1)
+    check("older lcsc offer does not use up the limit", state("ebay", "good")["price"], 13.5)
+
+
 def run() -> int:
     init_db()
     for name, fn in list(globals().items()):

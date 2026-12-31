@@ -39,7 +39,7 @@ from ..db.models import (
 )
 from ..db.search import index_product
 from ..db.session import session_scope
-from ..scrapers import RawOffer, SiteAdapter, get_adapter
+from ..scrapers import ADAPTERS, RawOffer, SiteAdapter, get_adapter
 from ..util.money import FxConverter
 from ..util.text import find_gtin, normalize_gtin, normalize_spec_key, truncate
 from .categories import Categorizer, recount_categories
@@ -620,8 +620,16 @@ def refresh_prices(
     """Re-fetch known offers to update prices without re-running discovery.
 
     Much cheaper than a full crawl and safe to run every few hours.
+
+    Only sites with a product page to read take part. The custom catalog has no
+    adapter, and the parts distributors have no ``fetch_detail``: their offers can
+    never be re-priced here, and as the oldest rows they would use up ``limit``.
     """
     cfg = load_crawl_config()
+    refreshable = [
+        key for key, cls in ADAPTERS.items()
+        if cls.fetch_detail is not SiteAdapter.fetch_detail
+    ]
     cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=older_than_hours)
     stats = IngestStats()
 
@@ -629,7 +637,10 @@ def refresh_prices(
         query = (
             select(Offer, Site.key)
             .join(Site, Site.id == Offer.site_id)
-            .where(Offer.is_active.is_(True), Offer.last_seen < cutoff)
+            .where(
+                Offer.is_active.is_(True), Offer.last_seen < cutoff,
+                Site.key.in_(refreshable),
+            )
             .order_by(Offer.last_seen)
             .limit(limit)
         )
